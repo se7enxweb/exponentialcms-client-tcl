@@ -1,0 +1,31 @@
+# The JSON decoder: values as written, null told apart from "null", escapes, errors.
+source [file join [file dirname [file normalize [info script]]] common.tcl]
+
+test json-1 {numbers stay as they were written} -body {
+    exponentialcms::json::decode {[0, -1, 2.50, 1e3, -2.5E-3, 12345678901234567890]}
+} -result {0 -1 2.50 1e3 -2.5E-3 12345678901234567890}
+
+test json-2 {null is left out of objects, and is the null value in lists} -body {
+    list [exponentialcms::json::decode {{"a":null,"b":"null","c":[null,1]}}] \
+        [exponentialcms::json::decode {{"a":null,"c":[null]}} 1 NULL] \
+        [exponentialcms::json::decode null 0 NULL]
+} -result {{b null c {{} 1}} {a NULL c NULL} NULL}
+
+test json-3 {escapes, surrogate pairs and characters that mean something to Tcl} -body {
+    set value [exponentialcms::json::decode {"q\" b\\ s\/ n\n t\t u\u00e9 p\ud83d\ude00 $x [y] {z}"}]
+    list [string index $value 1] [string index $value 4] [string range $value 6 7] \
+        [expr {[string first "\n t\t u\u00e9 p" $value] > 0}] [expr {[string first "\\u" $value] < 0}] \
+        [string range $value end-9 end]
+} -result {{"} \\ s/ 1 1 {$x [y] {z}}}
+
+test json-4 {empty and nested containers} -body {
+    exponentialcms::json::decode { {"a": {}, "b": [], "c": [{"d": [true, false]}]} }
+} -result {a {} b {} c {{d {true false}}}}
+
+test json-5 {what is not JSON is an error} -body {
+    lmap text {{} {[1,]} {{"a" 1}} {"open} {"bad \x escape"} {tru} {1 2} {{"a":1,}}} {
+        catch {exponentialcms::json::decode $text}
+    }
+} -result {1 1 1 1 1 1 1 1}
+
+cleanupTests

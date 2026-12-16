@@ -1,0 +1,86 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  # The contract in schema/ is valid OpenAPI 3.1 and the generated code is what it generates.
+  contract:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install openapi-spec-validator==0.7.2
+      - run: python3 scripts/validate.py
+      - run: scripts/generate.sh
+      - name: The generated client is current
+        run: |
+          if [ -n "$(git status --porcelain)" ]; then git status --short | head -40; git diff | head -200; echo "::error::run scripts/generate.sh and commit the result"; exit 1; fi
+      - name: One version everywhere
+        run: |
+          version=$(sed -n 's/^package ifneeded exponentialcms \([^ ]*\) .*/\1/p' exponentialcms/pkgIndex.tcl)
+          echo "version $version"
+          grep -q "^    variable VERSION $version\$" exponentialcms/exponentialcms.tcl
+          grep -q "^    variable USER_AGENT \"exponentialcms-client-tcl/$version\"\$" exponentialcms/exponentialcms.tcl
+          grep -q "^Package exponentialcms $version\$" exponentialcms/teapot.txt
+          grep -q "^## $version\$" CHANGELOG.md
+
+  # tcltest with a fake transport, the http transport against a stand-in server, https through the tls package, and
+  # the package installed and loaded through its pkgIndex.tcl from a fresh interpreter.
+  test:
+    name: ${{ matrix.name }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Tcl 8.6 (Ubuntu 24.04)
+            image: ubuntu:24.04
+            packages: tcl8.6 tcl-tls
+            tclsh: tclsh8.6
+          - name: Tcl 8.6 (Debian 12)
+            image: debian:bookworm
+            packages: tcl8.6 tcl-tls
+            tclsh: tclsh8.6
+          - name: Tcl 9.0 (Debian 13)
+            image: debian:trixie
+            packages: tcl9.0 tcl-tls
+            tclsh: tclsh9.0
+          - name: Tcl 9.1 (Debian forky)
+            image: debian:forky
+            packages: tcl9.1 tcl-tls
+            tclsh: tclsh9.1
+    runs-on: ubuntu-latest
+    container: ${{ matrix.image }}
+    steps:
+      - name: Packages
+        run: |
+          apt-get update -qq
+          DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends \
+            ${{ matrix.packages }} python3 curl ca-certificates git
+      - uses: actions/checkout@v4
+      - name: Versions
+        run: |
+          echo 'puts "Tcl [info patchlevel] http [package require http] tls [package require tls] tcltest [package require tcltest]"' | ${{ matrix.tclsh }}
+      - name: tcltest
+        run: ${{ matrix.tclsh }} tests/all.tcl
+      - name: The http transport against the stand-in server
+        run: |
+          python3 tests/integration/mock_server.py 8090 &
+          for _ in $(seq 1 50); do curl -fsS -o /dev/null -H 'Accept: application/json' http://127.0.0.1:8090/api/content/v1/version && break; sleep 0.2; done
+          ${{ matrix.tclsh }} tests/integration/run.tcl
+      - name: https through the tls package
+        run: ${{ matrix.tclsh }} tests/integration/https.tcl
+      - name: The package installs and loads
+        run: |
+          lib=$(mktemp -d)
+          ${{ matrix.tclsh }} install.tcl "$lib"
+          cd /
+          echo 'lappend auto_path $env(LIB); puts "PASS exponentialcms [package require exponentialcms] Tcl [info patchlevel] schema $exponentialcms::SCHEMA_HASH"' | LIB="$lib" ${{ matrix.tclsh }}

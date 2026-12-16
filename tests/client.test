@@ -1,0 +1,238 @@
+# The client against the fake transport: requests, answers, errors, meta, cursors, callbacks and checks.
+source [file join [file dirname [file normalize [info script]]] common.tcl]
+
+set json {Content-Type application/json}
+
+test version-1 {the package and the generated contract} -body {
+    list [package present exponentialcms] $exponentialcms::USER_AGENT \
+        [string length $exponentialcms::SCHEMA_HASH] [llength [exponentialcms::operations]] \
+        [dict exists [exponentialcms::schemas] ContentPage]
+} -result {0.0.1 exponentialcms-client-tcl/0.0.1 12 10 1}
+
+test methods-1 {every operation is a method} -body {
+    set c [client]
+    set methods [info object methods $c -all]
+    set missing [list]
+    foreach op [exponentialcms::operations] {
+        if {[dict get $op method] ni $methods} {
+            lappend missing [dict get $op method]
+        }
+    }
+    $c destroy
+    set missing
+} -result {}
+
+test new-1 {the base URL is required and must be http or https} -body {
+    list [catch {exponentialcms::client new -language eng-GB} m1] $m1 \
+        [catch {exponentialcms::client new ftp://example.com} m2] $m2
+} -result {1 {exponentialcms: -base_url is required} 1 {exponentialcms: -base_url is not an http or https address: ftp://example.com}}
+
+test new-2 {a single argument is the base URL, the trailing slash goes} -body {
+    set c [exponentialcms::new https://www.example.com/api/content/v1/ -timeout 5]
+    set result [list [$c cget -base_url] [$c cget -timeout]]
+    $c destroy
+    set result
+} -result {https://www.example.com/api/content/v1 5}
+
+test version-2 {get_version reads the version and the headers} -body {
+    set c [client]
+    answer 200 [dict create Content-Type application/json ETag {"v1"} X-Exponential-Schema 89e87004e090 \
+        X-Exponential-Cache-Tags "c57, l59" X-Request-Id req-1 X-RateLimit-Remaining 99] [fixture version.json]
+    set version [$c get_version -meta meta]
+    list [dict get $version kernel] [dict get $version apiVersions] [dict get $version graphql enabled] \
+        [last url] [header Accept] [header User-Agent] \
+        [dict get $meta etag] [dict get $meta schema] [dict get $meta cache_tags] [dict get $meta request_id] \
+        [dict get $meta rate_limit_remaining] [exponentialcms::schema_matches $meta] [dict get [$c meta] status]
+} -result {6.0.15stable 1 true https://www.example.com/api/content/v1/version {application/json, application/problem+json} exponentialcms-client-tcl/0.0.1 {"v1"} 89e87004e090 {c57 l59} req-1 99 0 200}
+
+test content-1 {get_content with language, image aliases and token; free-form fields; null left out} -body {
+    set c [client -language ger-DE -image_aliases {small large} -token expk_secret]
+    answer 200 $json [fixture content.json]
+    set content [$c get_content 57]
+    list [last url] [header Authorization] [dict get $content name] [dict get $content location urlAlias] \
+        [dict get $content fields intro text] [dict get $content fields tags] [dict get $content fields rating] \
+        [dict exists $content fields image] [exponentialcms::field $content image] \
+        [exponentialcms::field $content title] [dict get $content extra]
+} -result {https://www.example.com/api/content/v1/content/57?lang=ger-DE&imageAliases=small%2Clarge {Bearer expk_secret} {About us} About-us {Who we are.} {company team} 4.5 0 {} {About us} {a property newer than this client}}
+
+test content-2 {the call's own -lang and -image_aliases win; keep_null keeps null as the -null value} -body {
+    set c [client -language ger-DE -keep_null 1 -null NULL]
+    answer 200 $json [fixture content.json]
+    set content [$c get_content 57 -lang eng-GB -image_aliases {a b}]
+    list [last url] [dict get $content fields image] [dict get $content fields intro xml]
+} -result {https://www.example.com/api/content/v1/content/57?lang=eng-GB&imageAliases=a%2Cb NULL NULL}
+
+test content-3 {path parameters are percent-encoded} -body {
+    set c [client]
+    answer 200 $json [fixture content.json]
+    $c get_content_by_remote_id "a b/\u00fc"
+    last url
+} -result {https://www.example.com/api/content/v1/content/remote/a%20b%2F%C3%BC}
+
+test children-1 {list_children with every option, by snake_case and by wire name} -body {
+    set c [client]
+    answer 200 $json [fixture page.json]
+    set page [$c list_children 2 -limit 2 -offset 0 -sort PUBLISHED -order DESC -class article,folder -depth 2 \
+        -imageAliases large]
+    list [last url] [dict get $page total] [dict get $page nextCursor] [llength [dict get $page items]] \
+        [dict exists $page links prev] [dict get [lindex [dict get $page items] 0] fields image variations]
+} -result {https://www.example.com/api/content/v1/locations/2/children?imageAliases=large&limit=2&offset=0&sort=PUBLISHED&order=DESC&class=article%2Cfolder&depth=2 42 ZXhwOjk= 2 0 {{alias large url https://www.example.com/var/site/storage/images/hello_large.jpg width 400 height 300 mimeType image/jpeg}}}
+
+test children-2 {call takes every argument by name, by method name or operationId} -body {
+    set c [client]
+    answer 200 $json [fixture page.json]
+    answer 200 $json [fixture page.json]
+    $c call listChildren -location_id 2 -limit 1
+    set first [last url]
+    $c call list_children -locationId 3
+    list $first [last url]
+} -result {https://www.example.com/api/content/v1/locations/2/children?limit=1 https://www.example.com/api/content/v1/locations/3/children}
+
+test children-3 {each_child follows the cursors; break and continue work} -body {
+    set c [client]
+    set last [string map {{"nextCursor":"ZXhwOjk="} {"nextCursor":null}} [fixture page.json]]
+    answer 200 $json [fixture page.json]
+    answer 200 $json $last
+    set ids [list]
+    $c each_child 2 -limit 2 item {
+        lappend ids [dict get $item id]
+    }
+    set urls [lmap request $::requests {dict get $request url}]
+    answer 200 $json [fixture page.json]
+    set seen [list]
+    $c each_child 2 item {
+        if {[dict get $item id] == 57} continue
+        lappend seen [dict get $item id]
+        break
+    }
+    list $ids $urls $seen
+} -result {{57 58 57 58} {https://www.example.com/api/content/v1/locations/2/children?limit=2 https://www.example.com/api/content/v1/locations/2/children?limit=2&cursor=ZXhwOjk%3D} 58}
+
+test children-4 {an error in the body of each_child comes through} -body {
+    set c [client]
+    answer 200 $json [fixture page.json]
+    list [catch {$c each_child 2 item { error boom }} message] $message
+} -result {1 boom}
+
+test resolve-1 {resolve_path and search take their required query parameter by position} -body {
+    set c [client]
+    answer 200 $json [fixture content.json]
+    answer 200 $json [fixture page.json]
+    $c resolve_path /About-us
+    set first [last url]
+    $c search "team work" -class article -parent_location_id 2
+    list $first [last url]
+} -result {https://www.example.com/api/content/v1/resolve?path=%2FAbout-us https://www.example.com/api/content/v1/search?q=team%20work&class=article&parentLocationId=2}
+
+test invalid-1 {arguments are checked against the contract before anything is sent} -body {
+    set c [client]
+    list \
+        [errorcode {$c get_content abc}] \
+        [errorcode {$c get_content}] \
+        [errorcode {$c list_children 2 -depth 11}] \
+        [errorcode {$c list_children 2 -limit 0}] \
+        [errorcode {$c list_children 2 -sort SIZE}] \
+        [errorcode {$c list_children 2 -nope 1}] \
+        [errorcode {$c list_children 2 -limit}] \
+        [errorcode {$c call nothing}] \
+        [llength $::requests]
+} -result {{EXPONENTIALCMS INVALID 0 {}} {EXPONENTIALCMS INVALID 0 {}} {EXPONENTIALCMS INVALID 0 {}} {EXPONENTIALCMS INVALID 0 {}} {EXPONENTIALCMS INVALID 0 {}} {EXPONENTIALCMS INVALID 0 {}} {EXPONENTIALCMS INVALID 0 {}} {EXPONENTIALCMS INVALID 0 {}} 0}
+
+test invalid-2 {the message says what is wrong} -body {
+    set c [client]
+    list [catch {$c list_children 2 -sort SIZE} message] $message
+} -result {1 {exponentialcms: list_children: sort must be one of PATH, PUBLISHED, MODIFIED, SECTION, DEPTH, CLASS_IDENTIFIER, CLASS_NAME, PRIORITY, NAME, NODE_ID}}
+
+test problem-1 {an error answer with problem details} -body {
+    set c [client]
+    answer 404 {Content-Type application/problem+json X-Request-Id req-4711} [fixture not-found.json]
+    set info [errorinfo {$c get_content 999}]
+    answer 404 {Content-Type application/problem+json} [fixture not-found.json]
+    set code [errorcode {$c get_content 999}]
+    list $code [dict get $info kind] [dict get $info status] [dict get $info code] [dict get $info title] \
+        [dict get $info detail] [dict get $info request_id] [dict get $info operation] [dict get $info message]
+} -result {{EXPONENTIALCMS API 404 not_found} api 404 not_found {Not found} {No content with the id 999.} req-4711 getContent {getContent 404 not_found: No content with the id 999.}}
+
+test problem-2 {try traps an error by kind, status and code} -body {
+    set c [client]
+    answer 404 {} [fixture not-found.json]
+    try {
+        $c get_content 999
+    } trap {EXPONENTIALCMS API 404} {message options} {
+        set result "not found: [dict get [exponentialcms::error_info $options] request_id]"
+    }
+    set result
+} -result {not found: req-4711}
+
+test problem-3 {429 carries Retry-After} -body {
+    set c [client]
+    answer 429 {Retry-After 7} {{"type":"about:blank","title":"Too many requests","status":429,"code":"rate_limited"}}
+    set info [errorinfo {$c get_version}]
+    list [dict get $info code] [dict get $info retry_after] [dict exists $info detail]
+} -result {rate_limited 7 1}
+
+test status-1 {an error answer without problem details} -body {
+    set c [client]
+    answer 502 {Content-Type text/html} {<html>Bad gateway</html>}
+    set info [errorinfo {$c get_version}]
+    list [errorcode {error x}] [dict get $info kind] [dict get $info status] [dict get $info body]
+} -result {NONE status 502 {<html>Bad gateway</html>}}
+
+test decode-1 {a success that is not JSON} -body {
+    set c [client]
+    answer 200 {} {<html>}
+    set code [errorcode {$c get_version}]
+} -result {EXPONENTIALCMS DECODE 200 {}}
+
+test transport-1 {no answer} -body {
+    set c [client]
+    answer fail {} {}
+    errorcode {$c get_version}
+} -result {EXPONENTIALCMS TRANSPORT 0 {}}
+
+test etag-1 {If-None-Match: 304 is not_modified} -body {
+    set c [client]
+    answer 304 {ETag {"c57-1"}} {}
+    set info [errorinfo {$c get_content 57 -if_none_match {"c57-1"}}]
+    list [header If-None-Match] [dict get $info kind] [dict get $info status] [dict get $info meta etag]
+} -result {{"c57-1"} not_modified 304 {"c57-1"}}
+
+test async-1 {-command hands the answer to a callback} -body {
+    set c [client]
+    answer 200 $json [fixture content.json]
+    proc done {value error meta} {
+        set ::done [list [dict get $value id] $error [dict get $meta status]]
+    }
+    set returned [$c get_content 57 -command done]
+    vwait ::done
+    list $returned $::done
+} -result {{} {57 {} 200}}
+
+test async-2 {-command with an error answer, and with an invalid call} -body {
+    set c [client]
+    answer 404 {} [fixture not-found.json]
+    proc failed {value error meta} {
+        lappend ::failed [list $value [dict get $error kind] [dict get $error status]]
+    }
+    set ::failed [list]
+    $c get_content 999 -command failed
+    $c get_content abc -command failed
+    while {[llength $::failed] < 2} {
+        vwait ::failed
+    }
+    lsort $::failed
+} -result {{{} api 404} {{} invalid 0}}
+
+test check-1 {check follows the schemas of the contract} -body {
+    set c [client]
+    answer 200 $json [fixture page.json]
+    answer 200 $json [fixture version.json]
+    set page [$c list_children 2]
+    set version [$c get_version]
+    list [exponentialcms::check ContentPage $page] [exponentialcms::check Version $version] \
+        [exponentialcms::check Version [dict remove $version kernel] message] $message \
+        [exponentialcms::check ContentPage [dict set page total many] message] $message \
+        [exponentialcms::check Nothing {} message] $message
+} -result {1 1 0 {Version.kernel is missing (Version)} 0 {ContentPage.total is not an integer} 0 {no schema Nothing}}
+
+cleanupTests

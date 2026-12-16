@@ -1,0 +1,17 @@
+Package exponentialcms 0.0.1
+Meta platform tcl
+Meta require {Tcl 8.6-}
+Meta require TclOO
+Meta require http
+Meta require tls
+Meta summary Tcl client of the Exponential content REST API
+Meta description The Tcl client of the Exponential content REST API (/api/content/v1), generated from the kernel's
+Meta description headless contract (OpenAPI 3.1): every operation is a method, arguments are checked against the
+Meta description contract, answers are dicts and lists, errors carry the RFC 9457 problem details.
+Meta category Web
+Meta subject http rest api client cms exponential
+Meta license MIT OR LGPL-2.1-or-later OR GPL-2.0-or-later
+Meta as::author 7x
+Meta as::origin https://github.com/se7enxweb/exponentialcms-client-tcl
+Meta included *.tcl teapot.txt
+Meta entrysource exponentialcms.tcl

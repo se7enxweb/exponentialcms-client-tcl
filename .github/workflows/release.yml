@@ -1,0 +1,75 @@
+name: Release
+
+# A tag v<version> on main whose version is the one of exponentialcms/pkgIndex.tcl (and of VERSION in
+# exponentialcms/exponentialcms.tcl and exponentialcms/teapot.txt) becomes a GitHub release with the package as
+# exponentialcms-tcl-<version>.tar.gz and .zip and SHA256SUMS. Tcl has no central package registry: the GitHub release
+# is the distribution. A published version is never changed or replaced; the next fix is the next version (0.0.9,
+# 0.0.10).
+
+on:
+  push:
+    tags: ['v*']
+  # A tag whose push started no run: run it by hand
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'The existing tag v<version> to release'
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.event.inputs.tag || github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          ref: ${{ github.event.inputs.tag || github.ref }}
+      - name: The tag is on main and is the version of the package
+        run: |
+          tag="${{ github.event.inputs.tag || github.ref_name }}"
+          version="${tag#v}"
+          grep -q "^package ifneeded exponentialcms $version " exponentialcms/pkgIndex.tcl || { echo "::error::exponentialcms/pkgIndex.tcl is not version $version"; exit 1; }
+          grep -q "^    variable VERSION $version\$" exponentialcms/exponentialcms.tcl || { echo "::error::exponentialcms/exponentialcms.tcl is not version $version"; exit 1; }
+          grep -q "^Package exponentialcms $version\$" exponentialcms/teapot.txt || { echo "::error::exponentialcms/teapot.txt is not version $version"; exit 1; }
+          git fetch --quiet origin main
+          git merge-base --is-ancestor "$(git rev-parse HEAD)" origin/main || { echo "::error::the tag is not on main"; exit 1; }
+          { echo "TAG=$tag"; echo "VERSION=$version"; } >> "$GITHUB_ENV"
+      - name: Test before releasing
+        run: |
+          sudo apt-get update -qq
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends tcl8.6 tcl-tls
+          tclsh8.6 tests/all.tcl
+          python3 tests/integration/mock_server.py 8090 &
+          for _ in $(seq 1 50); do curl -fsS -o /dev/null -H 'Accept: application/json' http://127.0.0.1:8090/api/content/v1/version && break; sleep 0.2; done
+          tclsh8.6 tests/integration/run.tcl
+      - name: The package archives
+        run: |
+          dir="exponentialcms$VERSION"
+          mkdir -p "build/$dir" dist
+          cp exponentialcms/*.tcl exponentialcms/teapot.txt "build/$dir/"
+          cp -R README.md CHANGELOG.md LICENSING.md LICENSE-MIT LICENSE-LGPL-2.1-or-later LICENSE-GPL-2.0-or-later LICENSES "build/$dir/"
+          tar -C build --sort=name --owner=0 --group=0 --numeric-owner -czf "dist/exponentialcms-tcl-$VERSION.tar.gz" "$dir"
+          (cd build && zip -qrX "../dist/exponentialcms-tcl-$VERSION.zip" "$dir")
+          (cd dist && sha256sum * > SHA256SUMS && cat SHA256SUMS)
+      - name: The archive loads
+        run: |
+          lib=$(mktemp -d)
+          tar -C "$lib" -xzf "dist/exponentialcms-tcl-$VERSION.tar.gz"
+          cd /
+          echo 'lappend auto_path $env(LIB); puts "PASS exponentialcms [package require exponentialcms]"' | LIB="$lib" tclsh8.6
+      - name: GitHub release with the package
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh release view "$TAG" >/dev/null 2>&1; then echo "the release $TAG exists; it is never changed"; exit 0; fi
+          notes=$(awk "/^## $VERSION\$/{f=1;next} /^## /{f=0} f" CHANGELOG.md)
+          gh release create "$TAG" --title "$TAG" --notes "$notes" dist/*
