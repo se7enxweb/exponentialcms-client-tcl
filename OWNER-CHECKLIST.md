@@ -20,4 +20,4 @@ find. (There is no maintained "awesome Tcl" list on GitHub to add it to; checked
 
 - A later version is only a tag `v<version>` on `main` (after the version in `exponentialcms/pkgIndex.tcl`,
   `exponentialcms/exponentialcms.tcl`, `exponentialcms/teapot.txt` and `CHANGELOG.md` was raised); the listing above
-  points at the repository and need no change.
+  points at the repository and needs no change.
