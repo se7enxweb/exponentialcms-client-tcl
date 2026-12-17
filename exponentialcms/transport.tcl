@@ -1,7 +1,8 @@
 # The transport of the client: the http package of Tcl, and the tls package for https.
 #
 # A transport is a command prefix. The client calls it with one argument, the request, a dict:
-#   method    GET
+#   method    GET, POST, PUT, PATCH or DELETE
+#   body      (only with a request body) its JSON text; the headers then have Content-Type
 #   url       the full address with the query
 #   headers   a list of name value pairs
 #   timeout   seconds
@@ -24,16 +25,28 @@ proc ::exponentialcms::transport::http {request} {
         Tls $cafile
     }
     set headers [list]
+    set type ""
     foreach {name value} [dict get $request headers] {
         if {[string equal -nocase $name User-Agent]} {
             # The http package sends the User-Agent of http::config, for every request of the interpreter
             ::http::config -useragent $value
+        } elseif {[string equal -nocase $name Content-Type]} {
+            # sent by -type
+            set type $value
         } else {
             lappend headers $name $value
         }
     }
-    set options [list -headers $headers -binary 1 -keepalive 0 \
+    set method GET
+    if {[dict exists $request method]} {
+        set method [dict get $request method]
+    }
+    set options [list -method $method -headers $headers -binary 1 -keepalive 0 \
         -timeout [expr {int(ceil([dict get $request timeout] * 1000))}]]
+    if {[dict exists $request body]} {
+        lappend options -query [encoding convertto utf-8 [dict get $request body]] \
+            -type [expr {$type eq "" ? "application/json" : $type}]
+    }
     if {[dict exists $request callback]} {
         set callback [dict get $request callback]
         lappend options -command [list ::exponentialcms::transport::Done $callback]

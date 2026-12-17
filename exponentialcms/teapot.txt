@@ -1,4 +1,4 @@
-Package exponentialcms 0.0.1
+Package exponentialcms 0.0.2
 Meta platform tcl
 Meta require {Tcl 8.6-}
 Meta require TclOO

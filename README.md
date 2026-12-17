@@ -56,13 +56,24 @@ try {
 } trap {EXPONENTIALCMS API 404} {message options} {
     puts "not there, or not readable"
 }
+
+set result [$client editorial_location_move 59 {newParentNodeId 2}]
+puts "[dict get $result status] [dict get $result nodeId]"
 ```
 
-- Every operation of the contract is a method of the client: `list_classes`, `get_class`, `get_content`,
-  `get_content_by_remote_id`, `get_location`, `list_children`, `resolve_path`, `search`, `get_version`,
-  `get_open_api_document`. The required parameters are positional, in contract order; the optional ones follow as
-  `-name value` pairs by their snake_case name (`-limit`, `-offset`, `-cursor`, `-sort`, `-order`, `-class`,
-  `-depth`, `-lang`, `-image_aliases`, `-if_none_match` ...) or by their name in the contract (`-imageAliases`).
+- Every operation of the contract is a method of the client, GET, POST, PUT, PATCH and DELETE alike: `get_content`,
+  `list_children`, `search`, `resolve_path`, the editorial operations (`editorial_drafts_create`,
+  `editorial_drafts_publish`, `editorial_location_move` ...), the media and access operations and the rest of
+  `exponentialcms::operations`. The required parameters are positional, in contract order, then the request body
+  when the operation requires one; the optional ones follow as `-name value` pairs by their snake_case name
+  (`-limit`, `-offset`, `-cursor`, `-sort`, `-order`, `-class`, `-depth`, `-lang`, `-image_aliases`,
+  `-if_none_match` ..., and `-body` for an optional request body) or by their name in the contract
+  (`-imageAliases`).
+- A request body is a dict by the names of the API, written as JSON by the types of the contract (Tcl values carry
+  none): a member the schema does not name is an error, a nullable member set to the empty string is `null`, and a
+  member of a free-form type (a map of fields, for example) is JSON text, sent as it is. A list parameter is a Tcl
+  list, sent comma separated. `$client resolve /about-us` reads the content at a URL alias and sends it as
+  `urlAlias` and as `path`, so that kernels from before `urlAlias` answer too.
   `$client call listChildren -location_id 2 -limit 10` takes every argument by name. Arguments are checked against
   the contract (types, enums, ranges) before anything is sent.
 - A call answers the decoded JSON: an object is a dict, an array a list. A member whose value is `null` is left out
@@ -224,9 +235,9 @@ The same contract, generated for other platforms. The contract itself is describ
 
 ## Versions
 
-The first version is 0.0.1 (`package require exponentialcms 0.0.1`, `$exponentialcms::VERSION`). A version is a tag
-`v<version>` on `main`; a published version is never changed or replaced. The supported Tcl versions only grow in a
-new version.
+The first version was 0.0.1; the current one is `$exponentialcms::VERSION` (`package require exponentialcms`). A
+version is a tag `v<version>` on `main`; a published version is never changed or replaced. The supported Tcl versions
+only grow in a new version.
 
 ## Licensing
 
