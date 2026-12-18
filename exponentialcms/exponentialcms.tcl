@@ -5,9 +5,11 @@
 #   set content [$client get_content 57]
 #   puts [dict get $content name]
 #
-# Every operation of the contract (generated.tcl) is a method of the client. Its required parameters are positional,
-# in contract order; the optional ones follow as -name value pairs, by their snake_case name (-limit, -cursor, -sort,
-# -lang, -image_aliases, -if_none_match ...). A call answers the decoded JSON (dicts and lists) or raises an error
+# Every operation of the contract (generated.tcl) is a method of the client, GET, POST, PUT, PATCH and DELETE alike.
+# Its required parameters are positional, in contract order, then the request body when the operation requires one
+# (a dict by the names of the API, written as JSON by the types of the contract); the optional ones follow as
+# -name value pairs, by their snake_case name (-limit, -cursor, -sort, -lang, -image_aliases, -if_none_match ..., and
+# -body for an optional request body). A list parameter is a Tcl list, sent comma separated. A call answers the decoded JSON (dicts and lists) or raises an error
 # whose -errorcode is {EXPONENTIALCMS KIND status code info}: KIND is API, STATUS, NOT_MODIFIED, DECODE, TRANSPORT or
 # INVALID, info a dict with every detail (exponentialcms::error_info). The headers of the answer are in [$client meta]
 # and, with -meta varName, in a variable of the caller. With -command the call returns at once and the answer goes
@@ -17,8 +19,8 @@ package require Tcl 8.6-
 package require TclOO
 
 namespace eval ::exponentialcms {
-    variable VERSION 0.0.1
-    variable USER_AGENT "exponentialcms-client-tcl/0.0.1"
+    variable VERSION 0.0.2
+    variable USER_AGENT "exponentialcms-client-tcl/0.0.2"
     variable DEFAULT_TIMEOUT 30
     variable dir [file dirname [file normalize [info script]]]
     namespace export client new check field schema_matches error_info schemas operations
@@ -189,7 +191,7 @@ proc ::exponentialcms::Check {type value path} {
                 return "$path is not a boolean"
             }
         }
-        string - datetime - enum {
+        string - datetime - enum - any {
         }
         map {
             if {[catch {dict size $value}]} {
@@ -338,6 +340,14 @@ oo::class create ::exponentialcms::client {
         return [my Run $name $args 1]
     }
 
+    # The content at a URL alias (/about-us; / is the root of the siteaccess), with the options of resolve_path:
+    #   $client resolve /about-us -lang eng-GB
+    # The alias is sent as urlAlias and as path: a current kernel takes urlAlias when both are there, and an older
+    # one, which asks for path, still answers.
+    method resolve {alias args} {
+        return [my Run resolve_path [list {*}$args -url_alias $alias -path $alias] 0]
+    }
+
     # Every child of a location, following the cursors page by page:
     #   $client each_child 2 -limit 50 item { puts [dict get $item name] }
     # The options are those of list_children except -cursor and -offset; break and continue work as in foreach.
@@ -395,6 +405,11 @@ oo::class create ::exponentialcms::client {
                 lappend required [dict get $param name]
             }
         }
+        # a required request body is the argument after the required parameters
+        set hasBody [dict exists $op body]
+        if {$hasBody && [dict get $op body required]} {
+            lappend required body
+        }
         set values [dict create]
         if {!$byname} {
             set count [llength $required]
@@ -415,6 +430,12 @@ oo::class create ::exponentialcms::client {
             switch -exact -- $option {
                 -command { set command $value }
                 -meta { set metaVar $value }
+                -body {
+                    if {!$hasBody} {
+                        my Invalid $op "no parameter -body"
+                    }
+                    dict set values body $value
+                }
                 default {
                     set key [string range $option 1 end]
                     set found ""
@@ -483,6 +504,18 @@ oo::class create ::exponentialcms::client {
         set name [dict get $param name]
         set type [dict get $param type]
         switch -exact -- [dict get $type kind] {
+            list {
+                # style form, explode false: the values percent-encoded, comma separated (encoded already)
+                if {![string is list $value]} {
+                    my Invalid $op "$name must be a list"
+                }
+                set item [dict replace $param type [dict get $type of]]
+                set texts [list]
+                foreach entry $value {
+                    lappend texts [::exponentialcms::Encode [my Text $op $item $entry]]
+                }
+                return [join $texts ,]
+            }
             integer {
                 if {![string is entier -strict $value]} {
                     my Invalid $op "$name must be an integer"
@@ -561,7 +594,11 @@ oo::class create ::exponentialcms::client {
             }
             switch -exact -- [dict get $param location] {
                 query {
-                    lappend query "[::exponentialcms::Encode [dict get $param wire]]=[::exponentialcms::Encode [dict get $texts $name]]"
+                    set text [dict get $texts $name]
+                    if {[dict get $param type kind] ne "list"} {
+                        set text [::exponentialcms::Encode $text]
+                    }
+                    lappend query "[::exponentialcms::Encode [dict get $param wire]]=$text"
                 }
                 header {
                     lappend headers [dict get $param wire] [dict get $texts $name]
@@ -572,8 +609,20 @@ oo::class create ::exponentialcms::client {
         if {[llength $query]} {
             append url ?[join $query &]
         }
-        return [dict create method GET url $url headers $headers timeout [dict get $Options -timeout] \
-            cafile [dict get $Options -cafile]]
+        set request [dict create method [::exponentialcms::Get $op http_method GET] url $url headers $headers \
+            timeout [dict get $Options -timeout] cafile [dict get $Options -cafile]]
+        if {[dict exists $op body]} {
+            if {[dict exists $values body]} {
+                if {[catch {::exponentialcms::json::encode [dict get $op body type] [dict get $values body]} json]} {
+                    my Invalid $op [string map {"exponentialcms: " ""} $json]
+                }
+                dict lappend request headers Content-Type application/json
+                dict set request body $json
+            } elseif {[dict get $op body required]} {
+                my Invalid $op "body is required"
+            }
+        }
+        return $request
     }
 
     # The value of an answer, or the error it is.

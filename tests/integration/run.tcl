@@ -48,6 +48,19 @@ try {
     check "not found" [dict get [exponentialcms::error_info $options] request_id] req-4711
 }
 
+set resolved [$client resolve /about-us]
+check "resolve sends urlAlias and path" [dict get $resolved id] 57
+
+set moved [$client editorial_location_move 59 {newParentNodeId 2}]
+check "a POST sends its JSON body" [list [dict get $moved status] [dict get $moved nodeId]] {DONE 59}
+
+try {
+    $client editorial_location_move 59 {newParentNodeId 3}
+    check "a problem answer to a POST" "no error" "an error"
+} trap {EXPONENTIALCMS API 400 bad_request} {message options} {
+    check "a problem answer to a POST" [dict get [exponentialcms::error_info $options] status] 400
+}
+
 set ids [list]
 $client each_child 2 -limit 2 item {
     lappend ids [dict get $item id]

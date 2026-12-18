@@ -7,7 +7,7 @@ test version-1 {the package and the generated contract} -body {
     list [package present exponentialcms] $exponentialcms::USER_AGENT \
         [string length $exponentialcms::SCHEMA_HASH] [llength [exponentialcms::operations]] \
         [dict exists [exponentialcms::schemas] ContentPage]
-} -result {0.0.1 exponentialcms-client-tcl/0.0.1 12 10 1}
+} -result {0.0.2 exponentialcms-client-tcl/0.0.2 12 48 1}
 
 test methods-1 {every operation is a method} -body {
     set c [client]
@@ -43,7 +43,7 @@ test version-2 {get_version reads the version and the headers} -body {
         [last url] [header Accept] [header User-Agent] \
         [dict get $meta etag] [dict get $meta schema] [dict get $meta cache_tags] [dict get $meta request_id] \
         [dict get $meta rate_limit_remaining] [exponentialcms::schema_matches $meta] [dict get [$c meta] status]
-} -result {6.0.15stable 1 true https://www.example.com/api/content/v1/version {application/json, application/problem+json} exponentialcms-client-tcl/0.0.1 {"v1"} 89e87004e090 {c57 l59} req-1 99 0 200}
+} -result {6.0.15stable 1 true https://www.example.com/api/content/v1/version {application/json, application/problem+json} exponentialcms-client-tcl/0.0.2 {"v1"} 89e87004e090 {c57 l59} req-1 99 0 200}
 
 test content-1 {get_content with language, image aliases and token; free-form fields; null left out} -body {
     set c [client -language ger-DE -image_aliases {small large} -token expk_secret]
@@ -114,15 +114,51 @@ test children-4 {an error in the body of each_child comes through} -body {
     list [catch {$c each_child 2 item { error boom }} message] $message
 } -result {1 boom}
 
-test resolve-1 {resolve_path and search take their required query parameter by position} -body {
+test resolve-1 {resolve sends the alias as urlAlias and path; search takes its query parameter by position} -body {
     set c [client]
     answer 200 $json [fixture content.json]
     answer 200 $json [fixture page.json]
-    $c resolve_path /About-us
+    $c resolve /About-us
     set first [last url]
     $c search "team work" -class article -parent_location_id 2
     list $first [last url]
-} -result {https://www.example.com/api/content/v1/resolve?path=%2FAbout-us https://www.example.com/api/content/v1/search?q=team%20work&class=article&parentLocationId=2}
+} -result {https://www.example.com/api/content/v1/resolve?urlAlias=%2FAbout-us&path=%2FAbout-us https://www.example.com/api/content/v1/search?q=team%20work&class=article&parentLocationId=2}
+
+test list-1 {list parameters are sent comma separated, their values checked} -body {
+    set c [client]
+    answer 200 $json "{}"
+    answer 200 $json "{}"
+    $c access_check {content/read content/edit}
+    set first [last url]
+    $c access_capabilities {2 59}
+    list $first [last url] [errorcode {$c access_capabilities {2 three}}] [llength $::requests]
+} -result {https://www.example.com/api/content/v1/access/check?functions=content%2Fread,content%2Fedit https://www.example.com/api/content/v1/access/capabilities?nodeIds=2,59 {EXPONENTIALCMS INVALID 0 {}} 2}
+
+test body-1 {a POST sends its body as JSON, written by the types of the contract} -body {
+    set c [client]
+    answer 200 $json {{"status":"DONE","contentId":57,"nodeId":59,"version":null}}
+    set result [$c editorial_location_move 59 {newParentNodeId 2}]
+    list [last method] [last url] [header Content-Type] [last body] [dict get $result status] \
+        [dict get $result nodeId] [exponentialcms::check EditorialContentResult $result] \
+        [errorcode {$c editorial_location_move 59}] [errorcode {$c editorial_location_move 59 {newParentNodeId two}}] \
+        [errorcode {$c editorial_location_move 59 {colour red}}] [llength $::requests]
+} -result {POST https://www.example.com/api/content/v1/editorial/locations/59/move application/json {{"newParentNodeId":2}} DONE 59 1 {EXPONENTIALCMS INVALID 0 {}} {EXPONENTIALCMS INVALID 0 {}} {EXPONENTIALCMS INVALID 0 {}} 1}
+
+test body-2 {an optional body goes in -body; a problem answer to it} -body {
+    set c [client]
+    answer 403 {Content-Type application/problem+json} {{"type":"about:blank","title":"Forbidden","status":403,"code":"forbidden","detail":"Not allowed."}}
+    set code [errorcode {$c editorial_location_remove 59 -body {moveToTrash false}}]
+    list $code [last method] [last body] [errorcode {$c get_version -body {}}]
+} -result {{EXPONENTIALCMS API 403 forbidden} DELETE {{"moveToTrash":false}} {EXPONENTIALCMS INVALID 0 {}}}
+
+test json-encode-1 {the encoder writes strings, nulls, lists and JSON text by the type} -body {
+    set text [exponentialcms::json::encode {kind string} "a \"b\" \\ \n"]
+    list [string equal $text "\"a \\\"b\\\" \\\\ \\u000a\""] \
+        [exponentialcms::json::encode {kind null of {kind integer}} ""] \
+        [exponentialcms::json::encode {kind list of {kind number}} {1 2.5}] \
+        [string equal [exponentialcms::json::encode {kind map} { {"a": [1, null]} }] {{"a": [1, null]}}] \
+        [catch {exponentialcms::json::encode {kind map} {[1,}}]
+} -result {1 null {[1,2.5]} 1 1}
 
 test invalid-1 {arguments are checked against the contract before anything is sent} -body {
     set c [client]

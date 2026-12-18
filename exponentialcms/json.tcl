@@ -6,7 +6,7 @@
 #   exponentialcms::json::decode $text ?keep_null? ?null?
 
 namespace eval ::exponentialcms::json {
-    namespace export decode
+    namespace export decode encode
 }
 
 proc ::exponentialcms::json::decode {text {keep_null 0} {null ""}} {
@@ -173,4 +173,115 @@ proc ::exponentialcms::json::String {text iVar} {
     }
     # Only the JSON escapes are left, and each of them means the same in Tcl
     return [subst -nocommands -novariables $raw]
+}
+
+# The JSON text of a request body, written by the type of the contract it has (a type dict of generated.tcl: Tcl
+# values carry no type of their own). An object is a dict by the names of the API: its members are written by the
+# types of their schema, a member the schema does not name is an error, and a member of type map or any is JSON
+# text, written as it is. A nullable member whose value is the empty string is null.
+#
+#   exponentialcms::json::encode $type $value
+proc ::exponentialcms::json::encode {type value {path body}} {
+    switch -exact -- [dict get $type kind] {
+        null {
+            if {$value eq ""} {
+                return null
+            }
+            return [encode [dict get $type of] $value $path]
+        }
+        integer {
+            if {![string is entier -strict $value]} {
+                return -code error "exponentialcms: $path must be an integer"
+            }
+            return [format %lld $value]
+        }
+        number {
+            if {![string is double -strict $value]} {
+                return -code error "exponentialcms: $path must be a number"
+            }
+            return [expr {[string is entier -strict $value] ? [format %lld $value] : [expr {double($value)}]}]
+        }
+        boolean {
+            if {![string is boolean -strict $value]} {
+                return -code error "exponentialcms: $path must be a boolean"
+            }
+            return [expr {$value ? "true" : "false"}]
+        }
+        string - datetime - enum {
+            return [Quote $value]
+        }
+        map - any {
+            if {[catch {decode $value}]} {
+                return -code error "exponentialcms: $path must be JSON text"
+            }
+            return [string trim $value]
+        }
+        list {
+            if {![string is list $value]} {
+                return -code error "exponentialcms: $path must be a list"
+            }
+            set parts [list]
+            set index 0
+            foreach item $value {
+                lappend parts [encode [dict get $type of] $item "$path\[$index\]"]
+                incr index
+            }
+            return "\[[join $parts ,]\]"
+        }
+        ref {
+            set name [dict get $type name]
+            set schema [dict get $::exponentialcms::generated::schemas $name]
+            switch -exact -- [dict get $schema kind] {
+                alias {
+                    return [encode [dict get $schema type] $value $path]
+                }
+                enum {
+                    return [Quote $value]
+                }
+            }
+            if {[catch {dict size $value}]} {
+                return -code error "exponentialcms: $path must be a dict ($name)"
+            }
+            set fields [dict create]
+            foreach field [dict get $schema fields] {
+                dict set fields [dict get $field name] $field
+            }
+            dict for {member item} $value {
+                if {![dict exists $fields $member]} {
+                    return -code error "exponentialcms: $path.$member is not a member of $name"
+                }
+            }
+            set parts [list]
+            foreach field [dict get $schema fields] {
+                set member [dict get $field name]
+                if {![dict exists $value $member]} {
+                    if {[dict get $field required] && [dict get $field type kind] ne "null"} {
+                        return -code error "exponentialcms: $path.$member is required ($name)"
+                    }
+                    continue
+                }
+                lappend parts "[Quote $member]:[encode [dict get $field type] [dict get $value $member] $path.$member]"
+            }
+            return "\{[join $parts ,]\}"
+        }
+    }
+    return -code error "exponentialcms: $path has a type the encoder does not know"
+}
+
+# A JSON string.
+proc ::exponentialcms::json::Quote {text} {
+    set out "\""
+    foreach char [split $text ""] {
+        scan $char %c code
+        if {$char eq "\""} {
+            append out "\\\""
+        } elseif {$char eq "\\"} {
+            append out "\\\\"
+        } elseif {$code < 32} {
+            append out [format "\\u%04x" $code]
+        } else {
+            append out $char
+        }
+    }
+    return "$out\""
 }
