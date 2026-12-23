@@ -3,11 +3,17 @@ source [file join [file dirname [file normalize [info script]]] common.tcl]
 
 set json {Content-Type application/json}
 
+# the operations of the contract in schema/, each with its operationId
+set contract [open [file join $::root schema exponential-core.openapi.json]]
+fconfigure $contract -encoding utf-8
+set contractOperations [regexp -all {"operationId"} [read $contract]]
+close $contract
+
 test version-1 {the package and the generated contract} -body {
     list [package present exponentialcms] $exponentialcms::USER_AGENT \
-        [string length $exponentialcms::SCHEMA_HASH] [llength [exponentialcms::operations]] \
+        [string length $exponentialcms::SCHEMA_HASH] [expr {[llength [exponentialcms::operations]] == $::contractOperations}] \
         [dict exists [exponentialcms::schemas] ContentPage]
-} -result {0.0.2 exponentialcms-client-tcl/0.0.2 12 48 1}
+} -result {0.0.2 exponentialcms-client-tcl/0.0.2 12 1 1}
 
 test methods-1 {every operation is a method} -body {
     set c [client]
